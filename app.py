@@ -1,58 +1,52 @@
-import os
-import openai
-from memory import add_memory, get_memory
-from vectorstore import VectorStore
+import json, os
+import faiss
+import numpy as np
+from utils import embed_text, generate_answer
 
-# Use environment variable for key; leave placeholder otherwise
-OPENAI_KEY = os.getenv('OPENAI_API_KEY', 'YOUR_OPENAI_KEY')
-openai.api_key = OPENAI_KEY
+# Load memory
+memory = []
+if os.path.exists("memory.json"):
+    with open("memory.json", "r") as f:
+        memory = json.load(f)
 
-vs = VectorStore()
+# Load docs
+docs = []
+dim = 768
+index = faiss.IndexFlatL2(dim)
 
-def llm(prompt):
-    # This function uses OpenAI ChatCompletion as a placeholder.
-    # Replace with your preferred LLM or local server.
-    res = openai.ChatCompletion.create(
-        model="gpt-4o-mini",
-        messages=[{"role": "user", "content": prompt}]
-    )
-    return res["choices"][0]["message"]["content"]
+if os.path.exists("docs.json"):
+    with open("docs.json", "r") as f:
+        docs = json.load(f)
+    if docs:
+        vectors = np.array([d["vector"] for d in docs]).astype("float32")
+        index.add(vectors)
 
-def main():
-    print("RAG Chatbot Started (type 'exit' to quit)")
-    user = "default_user"
-    while True:
-        msg = input("You: ").strip()
-        if msg.lower() in ("exit", "quit"):
-            break
+def add_document(text):
+    vec = embed_text(text)
+    docs.append({"text": text, "vector": vec.tolist()})
+    index.add(np.array([vec], dtype="float32"))
+    with open("docs.json", "w") as f:
+        json.dump(docs, f)
 
-        # retrieve memory
-        long_term_memory = get_memory(user)
+print("Chatbot Ready (RAG + Memory)")
 
-        # retrieve RAG docs
-        docs = vs.search(msg)
-        context = "\n".join(docs)
+while True:
+    user = input("You: ")
+    if user == "exit":
+        break
+    if user.startswith("add:"):
+        add_document(user[4:])
+        print("Document added.")
+        continue
 
-        prompt = f"""You are a knowledgeable AI.
-Conversation memory:
-{long_term_memory}
+    qvec = embed_text(user).astype("float32")
+    context = ""
+    if len(docs) > 0:
+        D, I = index.search(np.array([qvec]), 1)
+        context = docs[I[0][0]]["text"]
 
-Relevant info from documents:
-{context}
+    memory.append({"user": user})
+    with open("memory.json", "w") as f:
+        json.dump(memory, f)
 
-User message: {msg}
-Answer clearly.
-"""
-
-        try:
-            answer = llm(prompt)
-        except Exception as e:
-            answer = f"[LLM error: {e}]"
-        print("AI:", answer)
-
-        # store memory
-        add_memory(user, msg)
-        add_memory(user, answer)
-
-if __name__ == '__main__':
-    main()
+    print("Bot:", generate_answer(user, context))
